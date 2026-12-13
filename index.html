@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b6e4f">
+<meta name="mobile-web-app-capable" content="yes">
+<title>帰宅ナビ</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--bg:#f4f6f5;--card:#fff;--fg:#1b1f1d;--sub:#5f6b66;--accent:#0b6e4f;--warn:#c0392b;--line:#e2e7e4;--yama:#7fc342;--keihin:#00a7db;--keiyo:#c9252f}
+@media (prefers-color-scheme:dark){:root{--bg:#121514;--card:#1d2220;--fg:#e9eeeb;--sub:#9aa7a1;--line:#2c3330;--accent:#3fbf8f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,"Hiragino Sans","Noto Sans JP",sans-serif;padding:16px 16px 40px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+h1{font-size:20px;margin:0}
+#now{font-size:14px;color:var(--sub)}
+button{font:inherit;border:0;border-radius:10px;padding:10px 14px;background:var(--accent);color:#fff;font-weight:600}
+button.sub{background:var(--line);color:var(--fg)}
+.card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.big{font-size:44px;font-weight:700;letter-spacing:1px}
+.label{font-size:13px;color:var(--sub)}
+.cd{font-size:15px;margin-top:4px}
+.route{margin-top:14px;border-left:4px solid var(--line);padding-left:12px}
+.step{margin:8px 0;font-size:16px}
+.step b{font-size:18px}
+.tag{display:inline-block;font-size:12px;color:#fff;border-radius:6px;padding:2px 6px;margin-right:6px;vertical-align:2px}
+.y{background:var(--yama)}.k{background:var(--keihin)}.ky{background:var(--keiyo)}
+.warn{color:var(--warn);font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:7px 4px;border-bottom:1px solid var(--line);text-align:left}
+th{color:var(--sub);font-weight:500;font-size:12px}
+tr.best td{font-weight:700;color:var(--accent)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+input[type=number]{width:64px;font:inherit;padding:6px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+details summary{cursor:pointer;font-weight:600}
+.small{font-size:12px;color:var(--sub)}
+.mode{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px}
+.mode .names{display:flex;gap:10px;font-size:15px;font-weight:600}
+.mode .names span{opacity:.4;transition:opacity .2s}
+.mode .names span.on{opacity:1}
+.switch{position:relative;width:56px;height:32px;flex:none}
+.switch input{opacity:0;width:0;height:0}
+.slider{position:absolute;inset:0;background:#e0a526;border-radius:32px;transition:.2s;cursor:pointer}
+.slider:before{content:"";position:absolute;width:26px;height:26px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.switch input:checked + .slider{background:#3a7bd5}
+.switch input:checked + .slider:before{transform:translateX(24px)}
+.compare{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line);font-size:13px;color:var(--sub)}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>帰宅ナビ</h1><div id="now">--:--</div></div>
+  <button id="reload">更新</button>
+</header>
+
+<div class="card mode">
+  <div class="names"><span id="nmYura">☀ 有楽町経由</span><span id="nmTokyo">☂ 東京駅経由</span></div>
+  <label class="switch" aria-label="東京駅経由（雨の日）に切り替え"><input type="checkbox" id="rainMode"><span class="slider"></span></label>
+</div>
+
+<div class="card" id="result"></div>
+
+<div class="card">
+  <div class="label">この後の候補（到着が早い順）</div>
+  <table><thead><tr><th>高輪GW発</th><th>線</th><th>東京発</th><th>西船橋着</th><th>余裕</th></tr></thead>
+  <tbody id="list"></tbody></table>
+</div>
+
+<div class="card">
+  <details>
+    <summary>設定・時刻表の取り込み</summary>
+    <div class="row">駅まで <input type="number" id="walk" min="0" max="30" value="0"> 分</div>
+    <div class="row">東京駅経由：有楽町→東京 <input type="number" id="yuraTokyo" min="1" max="5" value="2"> 分、乗り換え <input type="number" id="tokyoXfer" min="1" max="30" value="9"> 分</div>
+    <div class="row"><label><input type="checkbox" id="skipZero" checked> 乗り換え余裕0分の便を除外</label></div>
+    <div class="row"><label><input type="checkbox" id="debugOn"> 時刻を指定して確認</label> <input type="time" id="debugTime" value="18:00"></div>
+    <p class="small">JR東日本の時刻表で更新した接続表CSV（同じ列構成）を取り込めます。取り込んだデータは端末内に保存され、オフラインで動作します。</p>
+    <div class="row"><input type="file" id="file" accept=".csv,text/csv"></div>
+    <div class="row"><button class="sub" id="resetData">内蔵データに戻す</button></div>
+    <p class="small" id="dataInfo"></p>
+  </details>
+</div>
+
+<script>
+const BUILTIN_CSV = `高輪ゲートウェイ発,路線,有楽町着,徒歩(分),東京発,東京発の行先,西船橋着,乗り換え余裕(分),備考
+17:32,山手線,17:41,5,17:47,府中本町行,18:17,1,
+17:33,京浜東北線,17:42,5,17:47,府中本町行,18:17,0,ギリギリ（余裕0分）
+17:36,京浜東北線,17:45,5,18:04,府中本町行,18:35,14,
+17:36,山手線,17:46,5,18:04,府中本町行,18:35,13,
+17:38,京浜東北線,17:48,5,18:04,府中本町行,18:35,11,
+17:41,山手線,17:50,5,18:04,府中本町行,18:35,9,
+17:42,京浜東北線,17:51,5,18:04,府中本町行,18:35,8,
+17:45,京浜東北線,17:54,5,18:04,府中本町行,18:35,5,
+17:45,山手線,17:55,5,18:04,府中本町行,18:35,4,
+17:48,京浜東北線,17:57,5,18:04,府中本町行,18:35,2,
+17:49,山手線,17:59,5,18:04,府中本町行,18:35,0,ギリギリ（余裕0分）
+17:51,京浜東北線,18:00,5,18:17,西船橋行,18:46,12,
+17:53,山手線,18:02,5,18:17,西船橋行,18:46,10,
+17:54,京浜東北線,18:04,5,18:17,西船橋行,18:46,8,
+17:57,山手線,18:06,5,18:17,西船橋行,18:46,6,
+17:58,京浜東北線,18:07,5,18:17,西船橋行,18:46,5,
+18:01,京浜東北線,18:11,5,18:17,西船橋行,18:46,1,
+18:01,山手線,18:11,5,18:17,西船橋行,18:46,1,
+18:05,京浜東北線,18:14,5,18:25,府中本町行,18:57,6,
+18:05,山手線,18:15,5,18:25,府中本町行,18:57,5,
+18:08,京浜東北線,18:17,5,18:25,府中本町行,18:57,3,
+18:10,山手線,18:19,5,18:25,府中本町行,18:57,1,
+18:11,京浜東北線,18:20,5,18:25,府中本町行,18:57,0,ギリギリ（余裕0分）
+18:13,京浜東北線,18:23,5,18:34,西船橋行,19:04,6,
+18:14,山手線,18:23,5,18:34,西船橋行,19:04,6,
+18:16,京浜東北線,18:26,5,18:34,西船橋行,19:04,3,
+18:18,山手線,18:27,5,18:34,西船橋行,19:04,2,
+18:19,京浜東北線,18:29,5,18:34,西船橋行,19:04,0,ギリギリ（余裕0分）
+18:22,山手線,18:31,5,18:50,府中本町行,19:21,14,
+18:22,京浜東北線,18:32,5,18:50,府中本町行,19:21,13,
+18:25,京浜東北線,18:35,5,18:50,府中本町行,19:21,10,
+18:26,山手線,18:35,5,18:50,府中本町行,19:21,10,
+18:29,京浜東北線,18:38,5,18:50,府中本町行,19:21,7,
+18:30,山手線,18:39,5,18:50,府中本町行,19:21,6,
+18:32,京浜東北線,18:41,5,18:50,府中本町行,19:21,4,
+18:34,山手線,18:44,5,18:50,府中本町行,19:21,1,
+18:35,京浜東北線,18:45,5,18:50,府中本町行,19:21,0,ギリギリ（余裕0分）
+18:38,京浜東北線,18:48,5,19:02,府中本町行,19:31,9,
+18:39,山手線,18:48,5,19:02,府中本町行,19:31,9,
+18:42,京浜東北線,18:52,5,19:02,府中本町行,19:31,5,
+18:43,山手線,18:53,5,19:02,府中本町行,19:31,4,
+18:45,京浜東北線,18:55,5,19:02,府中本町行,19:31,2,
+18:48,山手線,18:57,5,19:02,府中本町行,19:31,0,ギリギリ（余裕0分）
+18:48,京浜東北線,18:58,5,19:20,府中本町行,19:52,17,
+18:51,京浜東北線,19:00,5,19:20,府中本町行,19:52,15,
+18:52,山手線,19:02,5,19:20,府中本町行,19:52,13,
+18:54,京浜東北線,19:04,5,19:20,府中本町行,19:52,11,
+18:57,山手線,19:06,5,19:20,府中本町行,19:52,9,
+18:57,京浜東北線,19:07,5,19:20,府中本町行,19:52,8,
+19:01,山手線,19:10,5,19:20,府中本町行,19:52,5,
+19:01,京浜東北線,19:11,5,19:20,府中本町行,19:52,4,
+19:05,山手線,19:15,5,19:20,府中本町行,19:52,0,ギリギリ（余裕0分）
+19:05,京浜東北線,19:15,5,19:20,府中本町行,19:52,0,ギリギリ（余裕0分）
+19:09,京浜東北線,19:19,5,19:35,西船橋行,20:05,11,
+19:10,山手線,19:19,5,19:35,西船橋行,20:05,11,
+19:13,京浜東北線,19:23,5,19:35,西船橋行,20:05,7,
+19:15,山手線,19:24,5,19:35,西船橋行,20:05,6,
+19:19,京浜東北線,19:28,5,19:35,西船橋行,20:05,2,
+19:20,山手線,19:29,5,19:35,西船橋行,20:05,1,
+19:23,京浜東北線,19:33,5,19:45,府中本町行,20:16,7,
+19:25,山手線,19:34,5,19:45,府中本町行,20:16,6,
+19:28,京浜東北線,19:38,5,19:45,府中本町行,20:16,2,
+19:30,山手線,19:39,5,19:45,府中本町行,20:16,1,
+19:34,京浜東北線,19:43,5,20:03,府中本町行,20:35,15,
+19:35,山手線,19:44,5,20:03,府中本町行,20:35,14,
+19:37,京浜東北線,19:47,5,20:03,府中本町行,20:35,11,
+19:40,山手線,19:49,5,20:03,府中本町行,20:35,9,
+19:42,京浜東北線,19:51,5,20:03,府中本町行,20:35,7,
+19:45,山手線,19:54,5,20:03,府中本町行,20:35,4,
+19:46,京浜東北線,19:56,5,20:03,府中本町行,20:35,2,
+19:50,山手線,20:00,5,20:18,府中本町行,20:50,13,
+19:51,京浜東北線,20:01,5,20:18,府中本町行,20:50,12,
+19:56,山手線,20:05,5,20:18,府中本町行,20:50,8,
+19:57,京浜東北線,20:06,5,20:18,府中本町行,20:50,7,
+20:01,山手線,20:10,5,20:18,府中本町行,20:50,3,
+20:02,京浜東北線,20:12,5,20:18,府中本町行,20:50,1,
+20:06,山手線,20:15,5,20:27,府中本町行,21:00,7,
+20:08,京浜東北線,20:17,5,20:27,府中本町行,21:00,5,
+20:11,山手線,20:20,5,20:27,府中本町行,21:00,2,
+20:13,京浜東北線,20:23,5,20:43,府中本町行,21:13,15,
+20:16,山手線,20:25,5,20:43,府中本町行,21:13,13,
+20:18,京浜東北線,20:27,5,20:43,府中本町行,21:13,11,
+20:21,山手線,20:30,5,20:43,府中本町行,21:13,8,
+20:22,京浜東北線,20:32,5,20:43,府中本町行,21:13,6,
+20:27,山手線,20:36,5,20:43,府中本町行,21:13,2,
+20:28,京浜東北線,20:37,5,20:43,府中本町行,21:13,1,
+20:32,山手線,20:41,5,21:06,府中本町行,21:35,20,
+20:33,京浜東北線,20:43,5,21:06,府中本町行,21:35,18,
+20:38,山手線,20:47,5,21:06,府中本町行,21:35,14,
+20:39,京浜東北線,20:48,5,21:06,府中本町行,21:35,13,
+20:43,山手線,20:52,5,21:06,府中本町行,21:35,9,
+20:44,京浜東北線,20:54,5,21:06,府中本町行,21:35,7,
+20:48,京浜東北線,20:57,5,21:06,府中本町行,21:35,4,
+20:49,山手線,20:58,5,21:06,府中本町行,21:35,3,
+20:53,京浜東北線,21:02,5,21:30,府中本町行,22:00,23,
+20:54,山手線,21:03,5,21:30,府中本町行,22:00,22,
+20:58,京浜東北線,21:07,5,21:30,府中本町行,22:00,18,
+21:00,山手線,21:09,5,21:30,府中本町行,22:00,16,`;
+
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem(k); return v === null ? d : v; }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem(k, v); }catch(e){} },
+  del(k){ try{ localStorage.removeItem(k); }catch(e){} }
+};
+const toMin = s => { const m = /^(\d{1,2}):(\d{2})$/.exec((s||'').trim()); return m ? (+m[1])*60 + (+m[2]) : NaN; };
+const fmt = m => String(Math.floor(m/60)%24).padStart(2,'0') + ':' + String(m%60).padStart(2,'0');
+
+let rows = [];
+let keiyo = [];
+
+// 接続表に出てくる京葉線（東京発）の列車一覧を作る
+function buildKeiyo(){
+  const m = new Map();
+  rows.forEach(r => { if (!isNaN(r.tdep) && !m.has(r.tdep)) m.set(r.tdep, {tdep:r.tdep, dest:r.dest, arr:r.arr}); });
+  keiyo = [...m.values()].sort((a,b) => a.tdep - b.tdep);
+}
+
+// mode: 'yura'（有楽町で降りて徒歩）/ 'tokyo'（東京駅まで乗って構内乗り換え）
+function routes(mode){
+  if (mode === 'yura') return rows.map(r => ({...r, via:'yura'}));
+  const ym = +$('yuraTokyo').value || 2, xfer = +$('tokyoXfer').value || 9;
+  const seen = new Set(), out = [];
+  rows.forEach(r => {
+    const k = r.dep + '|' + r.line;
+    if (seen.has(k) || isNaN(r.yura)) return; seen.add(k);
+    const tokyoArr = r.yura + ym, ready = tokyoArr + xfer;
+    const t = keiyo.find(x => x.tdep >= ready);
+    if (!t) return;
+    out.push({dep:r.dep, line:r.line, tokyoArr, walk:xfer, tdep:t.tdep, dest:t.dest, arr:t.arr, slack:t.tdep - ready, via:'tokyo'});
+  });
+  return out;
+}
+
+function candidates(mode, now, walk, skipZero){
+  return routes(mode).filter(r => r.dep >= now + walk && !(skipZero && r.slack === 0))
+    .sort((a,b) => a.arr - b.arr || a.dep - b.dep);
+}
+
+function parseCSV(text){
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
+  const head = lines.shift().split(',').map(s => s.trim());
+  const idx = n => head.findIndex(h => h.startsWith(n));
+  const c = {dep: idx('高輪ゲートウェイ発'), line: idx('路線'), yura: idx('有楽町着'), walk: idx('徒歩'),
+             tdep: idx('東京発'), dest: idx('東京発の行先'), arr: idx('西船橋着'), slack: idx('乗り換え余裕'), note: idx('備考')};
+  if (c.dep < 0 || c.arr < 0 || c.tdep < 0) throw new Error('列名が合いません（高輪ゲートウェイ発・東京発・西船橋着が必要）');
+  return lines.map(l => {
+    const f = l.split(',');
+    return { dep: toMin(f[c.dep]), line: f[c.line]||'', yura: toMin(f[c.yura]), walk: +f[c.walk]||5,
+             tdep: toMin(f[c.tdep]), dest: f[c.dest]||'', arr: toMin(f[c.arr]),
+             slack: f[c.slack] === '' ? NaN : +f[c.slack], note: f[c.note]||'' };
+  }).filter(r => !isNaN(r.dep) && !isNaN(r.arr));
+}
+
+function loadData(){
+  const custom = store.get('kitaku_csv', null);
+  try {
+    rows = parseCSV(custom || BUILTIN_CSV);
+    buildKeiyo();
+    $('dataInfo').textContent = (custom ? '取り込んだ時刻表' : '内蔵データ') + `：${rows.length}件（${fmt(rows[0].dep)}〜${fmt(rows[rows.length-1].dep)}発）`;
+  } catch(e) {
+    rows = parseCSV(BUILTIN_CSV);
+    buildKeiyo();
+    $('dataInfo').textContent = '保存データの読み込みに失敗したため内蔵データを使用中：' + e.message;
+  }
+}
+
+function nowMin(){
+  if ($('debugOn').checked) return toMin($('debugTime').value);
+  const d = new Date(); return d.getHours()*60 + d.getMinutes();
+}
+
+const tag = l => l.includes('山手') ? '<span class="tag y">山手</span>' : l.includes('京浜') ? '<span class="tag k">京浜東北</span>' : `<span class="tag">${l}</span>`;
+
+function render(){
+  const d = new Date();
+  $('now').textContent = '現在 ' + ($('debugOn').checked ? $('debugTime').value + '（指定）' : fmt(d.getHours()*60+d.getMinutes()));
+  const now = nowMin(), walk = +$('walk').value || 0, skipZero = $('skipZero').checked;
+  const mode = $('rainMode').checked ? 'tokyo' : 'yura';
+  $('nmYura').classList.toggle('on', mode === 'yura');
+  $('nmTokyo').classList.toggle('on', mode === 'tokyo');
+  const cands = candidates(mode, now, walk, skipZero);
+  const other = candidates(mode === 'yura' ? 'tokyo' : 'yura', now, walk, skipZero)[0];
+  const otherName = mode === 'yura' ? '東京駅経由' : '有楽町経由';
+
+  if (!cands.length){
+    $('result').innerHTML = `<div class="label">この後の便</div><div class="big">—</div>
+      <p>掲載データの便は終了しました（最終：${fmt(rows[rows.length-1].dep)}発）。</p>`;
+    $('list').innerHTML = ''; return;
+  }
+  const best = cands[0];
+  const sameArr = cands.filter(r => r.arr === best.arr);
+  const lastChance = sameArr.reduce((a,b) => b.dep > a.dep ? b : a);
+  const leaveIn = best.dep - now - walk;
+
+  $('result').innerHTML = `
+    <div class="label">いちばん早く着くのは</div>
+    <div class="big">${fmt(best.arr)} <span style="font-size:18px">西船橋着</span></div>
+    <div class="cd">高輪ゲートウェイ <b>${fmt(best.dep)}</b> 発 ― ${leaveIn <= 0 ? '<span class="warn">今すぐ出発</span>' : `あと <b>${leaveIn}</b> 分で出発`}</div>
+    <div class="route">
+      ${best.via === 'yura'
+        ? `<div class="step">${tag(best.line)}<b>${fmt(best.dep)}</b> 高輪ゲートウェイ → <b>${fmt(best.yura)}</b> 有楽町</div>
+           <div class="step">🚶 徒歩 約${best.walk}分で京葉線ホームへ（余裕 ${isNaN(best.slack)?'-':best.slack}分）${best.slack===0?' <span class="warn">ギリギリ</span>':''}</div>`
+        : `<div class="step">${tag(best.line)}<b>${fmt(best.dep)}</b> 高輪ゲートウェイ → <b>${fmt(best.tokyoArr)}</b> 東京</div>
+           <div class="step">☂ 駅構内で乗り換え 約${best.walk}分（余裕 ${best.slack}分）${best.slack===0?' <span class="warn">ギリギリ</span>':''}</div>`}
+      <div class="step"><span class="tag ky">京葉</span><b>${fmt(best.tdep)}</b> 東京（${best.dest}）→ <b>${fmt(best.arr)}</b> 西船橋</div>
+    </div>
+    ${lastChance !== best ? `<p class="small">同じ ${fmt(best.arr)} 着には ${fmt(lastChance.dep)} 発（${lastChance.line}）でも間に合います。</p>` : ''}
+    <div class="compare">${other
+      ? `${otherName}なら：${fmt(other.dep)} 発 → <b>${fmt(other.arr)}</b> 着${other.arr === best.arr ? '（同じ到着）' : other.arr < best.arr ? `（${best.arr - other.arr}分早い）` : `（${other.arr - best.arr}分遅い）`}`
+      : `${otherName}：この後の便はありません`}</div>`;
+
+  $('list').innerHTML = cands.slice(0, 12).sort((a,b)=>a.dep-b.dep).map(r =>
+    `<tr class="${r === best ? 'best' : ''}"><td>${fmt(r.dep)}</td><td>${r.line.replace('線','')}</td><td>${fmt(r.tdep)}</td><td>${fmt(r.arr)}</td><td>${isNaN(r.slack)?'-':r.slack+'分'}</td></tr>`).join('');
+}
+
+function reload(){ loadData(); render(); }
+
+$('reload').onclick = () => {
+  reload();
+  // オンラインなら新しい版のアプリがないか確認（オフラインでも動作に影響なし）
+  if (swReg) swReg.update().catch(() => {});
+  $('reload').textContent = '更新済み'; setTimeout(()=>$('reload').textContent='更新', 1200);
+};
+$('file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const fr = new FileReader();
+  fr.onload = () => {
+    try { const r = parseCSV(fr.result); if (!r.length) throw new Error('有効な行がありません');
+      store.set('kitaku_csv', fr.result); reload(); alert(`${r.length}件の時刻表を取り込みました`); }
+    catch(err){ alert('取り込みに失敗しました：' + err.message); }
+  };
+  fr.readAsText(f, 'UTF-8');
+};
+$('resetData').onclick = () => { store.del('kitaku_csv'); reload(); };
+['walk','skipZero','debugOn','debugTime','rainMode','yuraTokyo','tokyoXfer'].forEach(id => $(id).addEventListener('input', () => {
+  store.set('kitaku_walk', $('walk').value); store.set('kitaku_skip', $('skipZero').checked ? '1':'0');
+  store.set('kitaku_rain', $('rainMode').checked ? '1':'0');
+  store.set('kitaku_ym', $('yuraTokyo').value); store.set('kitaku_xfer', $('tokyoXfer').value);
+  render();
+}));
+$('walk').value = store.get('kitaku_walk', '0');
+$('skipZero').checked = store.get('kitaku_skip', '1') === '1';
+$('rainMode').checked = store.get('kitaku_rain', '0') === '1';
+$('yuraTokyo').value = store.get('kitaku_ym', '2');
+$('tokyoXfer').value = store.get('kitaku_xfer', '9');
+
+// オフライン対応（Service Worker）
+let swReg = null;
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').then(r => { swReg = r; }).catch(() => {});
+}
+
+reload();
+setInterval(render, 20000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+</script>
+</body>
+</html>
