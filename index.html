@@ -47,6 +47,14 @@ details summary{cursor:pointer;font-weight:600}
 .slider:before{content:"";position:absolute;width:26px;height:26px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
 .switch input:checked + .slider{background:#3a7bd5}
 .switch input:checked + .slider:before{transform:translateX(24px)}
+.go{display:block;width:100%;margin-top:14px;padding:14px;font-size:18px}
+.trip .phase{font-size:15px;font-weight:700;color:var(--accent);margin:2px 0 6px}
+.trip .cdn{font-size:40px;font-weight:700;font-variant-numeric:tabular-nums}
+.trip .margin{font-size:17px;font-weight:700;margin:4px 0}
+.ok{color:var(--accent)}.caution{color:#d68910}
+.step.done{opacity:.45}.step.now{font-weight:700}
+.btns{display:flex;gap:8px;margin-top:12px}.btns button{flex:1}
+.alt{margin-top:10px;padding:10px;border-radius:10px;background:rgba(192,57,43,.1)}
 .compare{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line);font-size:13px;color:var(--sub)}
 </style>
 </head>
@@ -63,7 +71,7 @@ details summary{cursor:pointer;font-weight:600}
 
 <div class="card" id="result"></div>
 
-<div class="card">
+<div class="card" id="listCard">
   <div class="label">この後の候補（到着が早い順）</div>
   <table><thead><tr><th>高輪GW発</th><th>線</th><th>東京発</th><th>西船橋着</th><th>余裕</th></tr></thead>
   <tbody id="list"></tbody></table>
@@ -75,6 +83,7 @@ details summary{cursor:pointer;font-weight:600}
     <div class="row">駅まで <input type="number" id="walk" min="0" max="30" value="0"> 分</div>
     <div class="row">東京駅経由：有楽町→東京 <input type="number" id="yuraTokyo" min="1" max="5" value="2"> 分、乗り換え <input type="number" id="tokyoXfer" min="1" max="30" value="9"> 分</div>
     <div class="row"><label><input type="checkbox" id="skipZero" checked> 乗り換え余裕0分の便を除外</label></div>
+    <div class="row"><label><input type="checkbox" id="wakeOn" checked> 出発中は画面を消さない</label></div>
     <div class="row"><label><input type="checkbox" id="debugOn"> 時刻を指定して確認</label> <input type="time" id="debugTime" value="18:00"></div>
     <p class="small">JR東日本の時刻表で更新した接続表CSV（同じ列構成）を取り込めます。取り込んだデータは端末内に保存され、オフラインで動作します。</p>
     <div class="row"><input type="file" id="file" accept=".csv,text/csv"></div>
@@ -257,6 +266,96 @@ function nowMin(){
   const d = new Date(); return d.getHours()*60 + d.getMinutes();
 }
 
+function nowSec(){
+  if ($('debugOn').checked) return toMin($('debugTime').value) * 60;
+  const d = new Date(); return d.getHours()*3600 + d.getMinutes()*60 + d.getSeconds();
+}
+const mmss = sec => { sec = Math.max(0, Math.round(sec)); return Math.floor(sec/60) + ':' + String(sec%60).padStart(2,'0'); };
+
+// ===== 出発（乗車中モード） =====
+let trip = null;
+try { trip = JSON.parse(store.get('kitaku_trip', 'null')); } catch(e) { trip = null; }
+const todayKey = () => new Date().toDateString();
+function saveTrip(){ if (trip) store.set('kitaku_trip', JSON.stringify(trip)); else store.del('kitaku_trip'); }
+
+function startTrip(route){
+  const d = new Date();
+  trip = { date: todayKey(), pressedAt: $('debugOn').checked ? toMin($('debugTime').value) : d.getHours()*60 + d.getMinutes(),
+           mode: route.via, route };
+  saveTrip(); wake(); render();
+}
+function endTrip(){ trip = null; saveTrip(); wake(); render(); }
+
+// 同じ高輪ゲートウェイ発の便で経由だけ変える（雨が降ってきた時など）
+function retargetTrip(mode){
+  if (!trip || trip.mode === mode) return;
+  const r = routes(mode).find(x => x.dep === trip.route.dep && x.line === trip.route.line);
+  if (r) { trip.mode = mode; trip.route = r; saveTrip(); }
+}
+function shiftTrip(dir){
+  const list = routes(trip.mode).sort((a,b) => a.dep - b.dep || a.line.localeCompare(b.line));
+  const i = list.findIndex(x => x.dep === trip.route.dep && x.line === trip.route.line);
+  const n = list[i + dir]; if (n) { trip.route = n; saveTrip(); render(); }
+}
+function changeKeiyo(tdep){
+  const k = keiyo.find(x => x.tdep === tdep); if (!k) return;
+  trip.route = {...trip.route, tdep:k.tdep, dest:k.dest, arr:k.arr}; saveTrip(); render();
+}
+
+// 画面を消さない（Chrome対応端末のみ）
+let wakeLock = null;
+async function wake(){
+  try {
+    if (trip && $('wakeOn').checked && !document.hidden && 'wakeLock' in navigator) {
+      if (!wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    } else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch(e) { wakeLock = null; }
+}
+
+function renderTrip(){
+  const r = trip.route, s = nowSec();
+  const isYura = r.via === 'yura';
+  const xferArr = isYura ? r.yura : r.tokyoArr, need = r.walk;
+  const xferName = isYura ? '有楽町' : '東京';
+  const toKeiyo = r.tdep*60 - s;
+  let phase, stepNow;
+  if (s < r.dep*60)          { phase = `高輪ゲートウェイ ${fmt(r.dep)}発に乗ってください（あと ${mmss(r.dep*60 - s)}）`; stepNow = 0; }
+  else if (s < xferArr*60)   { phase = `乗車中 ― ${xferName} ${fmt(xferArr)}着予定`; stepNow = 0; }
+  else if (s < r.tdep*60)    { phase = isYura ? '乗り換え中 ― 京葉線ホームへ' : '乗り換え中 ― 京葉線ホームへ（構内）'; stepNow = 1; }
+  else if (s < r.arr*60)     { phase = `京葉線に乗車中 ― 西船橋 ${fmt(r.arr)}着予定`; stepNow = 2; }
+  else                       { phase = '到着予定時刻を過ぎました'; stepNow = 3; }
+
+  // 余裕：乗り換え駅に着く前は予定値、着いた後は「残り時間 − 移動時間」
+  const live = s >= xferArr*60;
+  const margin = live ? Math.floor(toKeiyo/60) - need : r.tdep - xferArr - need;
+  const mCls = margin < 0 ? 'warn' : margin <= 2 ? 'caution' : 'ok';
+  const missed = stepNow === 1 && margin < 0;
+  const next = missed ? keiyo.find(k => k.tdep*60 >= s + need*60) : null;
+  const cls = i => i < stepNow ? 'step done' : i === stepNow ? 'step now' : 'step';
+
+  $('result').classList.add('trip');
+  $('result').innerHTML = `
+    <div class="label">🚶 ${fmt(trip.pressedAt)} に出発 ・ ${isYura ? '有楽町経由' : '東京駅経由'}</div>
+    <div class="phase">${phase}</div>
+    ${stepNow <= 1 ? `
+      <div class="label">乗る京葉線</div>
+      <div class="big">${fmt(r.tdep)} <span style="font-size:18px">東京発（${r.dest}）</span></div>
+      <div>発車まで <span class="cdn">${mmss(toKeiyo)}</span></div>
+      <div class="margin ${mCls}">余裕 ${margin}分 <span class="small">（${xferName}から${isYura ? '徒歩' : '乗り換え'}${need}分${live ? 'を引いた残り' : '・予定'}）</span></div>`
+    : `<div class="big">${fmt(r.arr)} <span style="font-size:18px">西船橋着</span></div>`}
+    ${missed ? `<div class="alt"><span class="warn">間に合わない可能性があります。</span><br>
+      ${next ? `次の京葉線：<b>${fmt(next.tdep)}</b> 東京発（${next.dest}）→ <b>${fmt(next.arr)}</b> 西船橋着
+      <div class="btns"><button onclick="changeKeiyo(${next.tdep})">この電車に変更</button></div>` : '接続表にこの後の京葉線がありません。'}</div>` : ''}
+    <div class="route">
+      <div class="${cls(0)}">${tag(r.line)}<b>${fmt(r.dep)}</b> 高輪ゲートウェイ → <b>${fmt(xferArr)}</b> ${xferName}</div>
+      <div class="${cls(1)}">${isYura ? '🚶 徒歩' : '☂ 構内乗り換え'} 約${need}分</div>
+      <div class="${cls(2)}"><span class="tag ky">京葉</span><b>${fmt(r.tdep)}</b> 東京 → <b>${fmt(r.arr)}</b> 西船橋</div>
+    </div>
+    ${stepNow === 0 ? `<div class="btns"><button class="sub" onclick="shiftTrip(-1)">◀ 前の便</button><button class="sub" onclick="shiftTrip(1)">次の便 ▶</button></div>
+      <p class="small">実際に乗った電車が違うときは、前の便／次の便で合わせてください。</p>` : ''}
+    <div class="btns"><button class="sub" onclick="endTrip()">${stepNow === 3 ? '終了（到着）' : '出発を取り消す'}</button></div>`;
+}
+
 const tag = l => l.includes('山手') ? '<span class="tag y">山手</span>' : l.includes('京浜') ? '<span class="tag k">京浜東北</span>' : `<span class="tag">${l}</span>`;
 
 function render(){
@@ -266,6 +365,10 @@ function render(){
   const mode = $('rainMode').checked ? 'tokyo' : 'yura';
   $('nmYura').classList.toggle('on', mode === 'yura');
   $('nmTokyo').classList.toggle('on', mode === 'tokyo');
+  if (trip) retargetTrip(mode);
+  $('listCard').style.display = trip ? 'none' : '';
+  if (trip) { renderTrip(); return; }
+  $('result').classList.remove('trip');
   const cands = candidates(mode, now, walk, skipZero);
   const other = candidates(mode === 'yura' ? 'tokyo' : 'yura', now, walk, skipZero)[0];
   const otherName = mode === 'yura' ? '東京駅経由' : '有楽町経由';
@@ -295,7 +398,9 @@ function render(){
     ${lastChance !== best ? `<p class="small">同じ ${fmt(best.arr)} 着には ${fmt(lastChance.dep)} 発（${lastChance.line}）でも間に合います。</p>` : ''}
     <div class="compare">${other
       ? `${otherName}なら：${fmt(other.dep)} 発 → <b>${fmt(other.arr)}</b> 着${other.arr === best.arr ? '（同じ到着）' : other.arr < best.arr ? `（${best.arr - other.arr}分早い）` : `（${other.arr - best.arr}分遅い）`}`
-      : `${otherName}：この後の便はありません`}</div>`;
+      : `${otherName}：この後の便はありません`}</div>
+    <button class="go" id="goBtn">🚶 この便で出発</button>`;
+  $('goBtn').onclick = () => startTrip(best);
 
   $('list').innerHTML = cands.slice(0, 12).sort((a,b)=>a.dep-b.dep).map(r =>
     `<tr class="${r === best ? 'best' : ''}"><td>${fmt(r.dep)}</td><td>${r.line.replace('線','')}</td><td>${fmt(r.tdep)}</td><td>${fmt(r.arr)}</td><td>${isNaN(r.slack)?'-':r.slack+'分'}</td></tr>`).join('');
@@ -338,9 +443,17 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   navigator.serviceWorker.register('sw.js').then(r => { swReg = r; }).catch(() => {});
 }
 
+// 日付が変わった・到着から1時間以上たった出発記録は自動で消す
+if (trip && (trip.date !== todayKey() || !trip.route || nowSec() > (trip.route.arr + 60) * 60)) { trip = null; saveTrip(); }
+
+$('wakeOn').checked = store.get('kitaku_wake', '1') === '1';
+$('wakeOn').addEventListener('change', () => { store.set('kitaku_wake', $('wakeOn').checked ? '1':'0'); wake(); });
+
 reload();
-setInterval(render, 20000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+wake();
+let tick = 0;
+setInterval(() => { tick++; if (trip || tick % 20 === 0) render(); }, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); wake(); });
 </script>
 </body>
 </html>

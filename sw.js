@@ -1,6 +1,6 @@
 // 帰宅ナビ オフライン用スクリプト
 // 端末に保存した版をすぐ表示し、電波があれば裏で最新版に更新する
-const CACHE = 'kitaku-navi-v1';
+const CACHE = 'kitaku-navi-v2';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
 
 self.addEventListener('install', e => {
